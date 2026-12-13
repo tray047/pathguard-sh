@@ -1,0 +1,136 @@
+#!/usr/bin/env bash
+# pathguard - dedupe PATH entries and flag directories that no longer exist.
+set -u
+
+SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+# shellcheck source=../lib/pathguard.bash
+. "$SCRIPT_DIR/../lib/pathguard.bash"
+
+PROG=${0##*/}
+VERSION="0.3.0"
+QUIET=0
+STRICT=0
+
+usage() {
+  cat <<'EOF'
+pathguard - audit and clean PATH entries
+
+usage: pathguard <command> [options]
+
+commands:
+  audit      print duplicates and missing directories
+  clean      print a deduplicated PATH string
+  snippet    print the .profile snippet
+
+options:
+  --config PATH   config file (default: config/pathguard.toml)
+  --path VALUE    PATH string to inspect (default: $PATH)
+  --quiet         suppress the summary line
+  --strict        exit 1 when a missing directory is found
+  -h, --help      show this help
+  -v, --version   print the version
+EOF
+}
+
+summary() {
+  local total=$1
+  local dups=$2
+  local missing=$3
+  if [ "$QUIET" -eq 1 ]; then
+    return 0
+  fi
+  printf '%s entries, %s duplicates, %s missing\n' "$total" "$dups" "$missing"
+}
+
+do_audit() {
+  local path_value=$1
+  local warn_missing=$2
+  local item
+  local total=0
+  local dups=0
+  local missing=0
+  local -A seen=()
+
+  while IFS= read -r item; do
+    total=$((total + 1))
+    if [ -n "${seen[$item]:-}" ]; then
+      dups=$((dups + 1))
+      printf 'duplicate  %s\n' "$item"
+      continue
+    fi
+    seen[$item]=1
+    if [ ! -d "$item" ]; then
+      missing=$((missing + 1))
+      if [ "$warn_missing" = "true" ]; then
+        printf 'missing    %s\n' "$item"
+      fi
+    fi
+  done < <(pg_split "$path_value")
+
+  summary "$total" "$dups" "$missing"
+
+  if [ "$STRICT" -eq 1 ] && [ "$missing" -gt 0 ]; then
+    return 1
+  fi
+  return 0
+}
+
+do_clean() {
+  local path_value=$1
+  local dedupe=$2
+  if [ "$dedupe" = "true" ]; then
+    pg_split "$path_value" | pg_dedupe | pg_join
+  else
+    pg_split "$path_value" | pg_join
+  fi
+}
+
+do_snippet() {
+  cat "$SCRIPT_DIR/../examples/profile.snippet.sh"
+}
+
+main() {
+  local cmd=""
+  local config="$SCRIPT_DIR/../config/pathguard.toml"
+  local path_value="${PATH:-}"
+
+  while [ $# -gt 0 ]; do
+    case $1 in
+      audit|clean|snippet) cmd=$1 ;;
+      --config) shift; config=${1:-} ;;
+      --config=*) config=${1#*=} ;;
+      --path) shift; path_value=${1:-} ;;
+      --path=*) path_value=${1#*=} ;;
+      --quiet) QUIET=1 ;;
+      --strict) STRICT=1 ;;
+      -h|--help) usage; return 0 ;;
+      -v|--version) printf '%s %s\n' "$PROG" "$VERSION"; return 0 ;;
+      *) printf 'unknown argument: %s\n' "$1" >&2; usage >&2; return 2 ;;
+    esac
+    shift
+  done
+
+  if [ -z "$cmd" ]; then
+    usage >&2
+    return 2
+  fi
+
+  if [ -n "$config" ] && [ ! -f "$config" ]; then
+    printf 'config not found: %s\n' "$config" >&2
+    return 2
+  fi
+
+  local dedupe
+  local warn_missing
+  dedupe=$(pg_config_bool "$config" dedupe true)
+  warn_missing=$(pg_config_bool "$config" warn_missing true)
+
+  case $cmd in
+    audit) do_audit "$path_value" "$warn_missing" ;;
+    clean) do_clean "$path_value" "$dedupe" ;;
+    snippet) do_snippet ;;
+  esac
+}
+
+main "$@"
+exit $?
