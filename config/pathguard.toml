@@ -1,0 +1,11 @@
+# pathguard settings.
+# The reader is a grep loop in lib/pathguard.bash: one key per line,
+# quoted strings, no nested tables.
+
+dedupe = true
+warn_missing = true
+keep_order = true
+
+[report]
+prefix = "pathguard"
+show_counts = true
